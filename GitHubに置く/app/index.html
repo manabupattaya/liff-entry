@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<!--
+Version: 2.1.0  (2026-12-24)
+変更履歴:
+  v2.1.0 (2026-12-24)
+    - LINEの中で「ダウンロード」「画像を保存」を押すと、「共有・保存」「全文をコピー」「スマホのブラウザで開く」を選ぶ画面を出す
+      （LINEの中のブラウザは、ふつうのダウンロードができないことがあるため。LINEの外では今までどおり保存する）
+    - 動作チェック（Liff.gs）のために、端末の種類とLINEの版を画面に渡す
+  v2.0.0 (2026-12-24)
+    - 新規作成：LIFF版の入口（GitHub Pages などに置く）。画面の本体は GAS から受け取る
+      ・LINEの本人確認（LIFF）でログインする。届いたボタンを押す手順と、URLの入場コードは使わない
+      ・google.script.run／google.script.history の代わりを用意し、今までの画面（index.html・各 .gs の組み込み）をそのまま動かす
+      ・画面の本体は端末に保存し、中身が変わったときだけ受け取り直す（Speed.gs と同じ仕組み）
+      ・LINEの外では「LINEでログイン」か、IDとパスワードで入る
+※ SHELL_VER を変えたら、GAS の Code.gs の FILE_VERSIONS['liff-app/index.html'] も同じにする
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>読み込み中</title>
+<style>
+#lf{font-family:'Hiragino Kaku Gothic ProN','Yu Gothic',sans-serif;color:#212121;background:#F1F8E9;min-height:100vh;box-sizing:border-box;padding:18vh 24px 40px;text-align:center;line-height:1.8;font-size:16px}
+#lf *{box-sizing:border-box}
+#lf .in{max-width:400px;margin:0 auto}
+#lf h1{font-size:20px;line-height:1.5;margin:0 0 12px;color:#1B5E20}
+#lf p{margin:0 0 14px}
+#lf .sub{font-size:13px;color:#555}
+#lf button{display:block;width:100%;min-height:50px;margin:10px 0;border:0;border-radius:12px;font:inherit;font-weight:700;background:#2E7D32;color:#fff;cursor:pointer}
+#lf button.line{background:#06803C}
+#lf button.sec{background:#fff;color:#1B5E20;border:1.5px solid #2E7D32}
+#lf button:disabled{opacity:.55}
+#lf label{display:block;text-align:left;font-size:13px;font-weight:700;margin:12px 0 4px}
+#lf input{width:100%;padding:13px;border:1.5px solid #9E9E9E;border-radius:10px;font:inherit;background:#fff;color:#212121}
+#lf .err{color:#B71C1C;font-weight:700}
+#lf .bar{height:4px;border-radius:2px;background:#C8E6C9;overflow:hidden;margin:22px auto;max-width:180px}
+#lf .bar i{display:block;height:100%;width:40%;background:#2E7D32;animation:lf 1.1s ease-in-out infinite alternate}
+@keyframes lf{from{transform:translateX(0)}to{transform:translateX(150%)}}
+@media (prefers-reduced-motion:reduce){#lf .bar i{animation:none;width:100%}}
+</style>
+<script src="config.js"></script>
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+</head>
+<body style="margin:0">
+<div id="lf"><div class="in" id="lf-in"><p>読み込み中…</p><div class="bar"><i></i></div></div></div>
+<noscript>このアプリを使うには JavaScript をオンにしてください。</noscript>
+<script>
+(function () {
+  'use strict';
+  var SHELL_VER = '2.1.0';
+  var C = window.LIFF_APP || {};
+  var LS = 'liff_code_' + String(C.liffId || '');
+  var liffReady = false;
+
+  // ── 案内の表示 ──
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function show(html) { var b = document.getElementById('lf-in'); if (b) b.innerHTML = html; }
+  function loading(sub) { show('<h1>' + esc(C.appName) + '</h1><p>読み込み中…</p><div class="bar"><i></i></div>' + (sub ? '<p class="sub">' + esc(sub) + '</p>' : '')); }
+  function on(id, fn) { var b = document.getElementById(id); if (b) b.addEventListener('click', fn); }
+  function inClient() { try { return liffReady && liff.isInClient(); } catch (e) { return false; } }
+  function ask(k) { try { return String((liffReady && liff[k] && liff[k]()) || ''); } catch (e) { return ''; } }
+  function closeBtn() { return inClient() ? '<button class="sec" id="lf-close">閉じる</button>' : ''; }
+  function bindClose() { on('lf-close', function () { liff.closeWindow(); }); }
+  function notice(title, text, retry) {
+    show('<h1>' + esc(title) + '</h1><p>' + esc(text) + '</p>' + (retry ? '<button id="lf-retry">もう一度開く</button>' : '') + closeBtn());
+    on('lf-retry', function () { location.reload(); });
+    bindClose();
+  }
+
+  // ── GAS との通信（Content-Type を text/plain にして、事前確認の通信を出さない） ──
+  function post(body) {
+    return fetch(C.gasUrl, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', credentials: 'omit' })
+      .then(function (r) { if (!r.ok) throw new Error('サーバーの応答 ' + r.status); return r.json(); });
+  }
+  /** 開くときの通信だけは、つながらなければ2回までやり直す（保存などの通信は、二重登録を防ぐためやり直さない） */
+  function postRetry(body, n) {
+    return post(body).catch(function (e) {
+      if (n <= 0) throw e;
+      return new Promise(function (ok) { setTimeout(ok, 1200); }).then(function () { return postRetry(body, n - 1); });
+    });
+  }
+
+  // ── google.script の代わり（今までの画面のコードをそのまま動かす） ──
+  function runner(ok, ng, uo) {
+    return new Proxy({}, { get: function (_, name) {
+      if (typeof name !== 'string') return undefined;
+      if (name === 'withSuccessHandler') return function (f) { return runner(f, ng, uo); };
+      if (name === 'withFailureHandler') return function (f) { return runner(ok, f, uo); };
+      if (name === 'withUserObject') return function (o) { return runner(ok, ng, o); };
+      return function () {
+        post({ liff: 1, op: 'call', fn: name, args: Array.prototype.slice.call(arguments) }).then(function (r) {
+          if (r && r.e) throw new Error(r.e);
+          return r ? r.r : null;
+        }).then(function (v) { if (ok) ok(v, uo); }, function (e) { if (ng) ng(e, uo); else console.error(name, e); });
+      };
+    } });
+  }
+  function installGoogle() {
+    var state = function (s) { return { __lf: s }; };
+    window.google = { script: {
+      run: runner(null, null, undefined),
+      host: { close: function () { if (inClient()) liff.closeWindow(); } },
+      url: { getLocation: function (cb) { cb({ parameter: {}, parameters: {}, hash: '' }); } },
+      history: {   // URL は変えない（開いた画面の名前だけが残る。人を表す値は入れない）
+        replace: function (s) { history.replaceState(state(s), ''); },
+        push: function (s) { history.pushState(state(s), ''); },
+        setChangeHandler: function (fn) {
+          window.addEventListener('popstate', function (e) { fn({ state: e.state && e.state.__lf, location: { parameter: {}, parameters: {}, hash: '' } }); });
+        },
+      },
+    } };
+  }
+
+  // ── LINE の中での保存（画面のコードは、今までどおり <a download> を押すだけでよい） ──
+  var blobs = {};
+  function installSave() {
+    if (!inClient() || installSave.done) return;
+    installSave.done = true;
+    var make = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = function (b) { var u = make(b); if (b instanceof Blob) blobs[u] = b; return u; };
+    var take = function (a) {
+      if (!a || !a.hasAttribute('download')) return false;
+      var href = a.getAttribute('href') || '', b = blobs[href];
+      if (!b && /^data:[^,]*;base64,/.test(href)) {
+        var bin = atob(href.substring(href.indexOf(',') + 1)), n = bin.length, u8 = new Uint8Array(n);
+        while (n--) u8[n] = bin.charCodeAt(n);
+        b = new Blob([u8], { type: href.substring(5, href.indexOf(';')) });
+      }
+      if (!b) return false;
+      saveSheet(b, a.getAttribute('download') || 'file');
+      return true;
+    };
+    var click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (!take(this)) return click.call(this);
+      var t = window.toast;   // すぐ後に出る「ダウンロードしました」は、まだ保存していないので出さない
+      if (typeof t === 'function') { window.toast = function () {}; setTimeout(function () { window.toast = t; }, 0); }
+    };
+    document.addEventListener('click', function (e) {
+      var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+      if (a && take(a)) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+  }
+  function shareable(b, name) {
+    if (!navigator.canShare || !navigator.share || typeof File === 'undefined') return null;
+    var tries = [[name, b.type]];
+    if (/^text\//.test(b.type)) tries.push([name.replace(/\.[a-z]+$/i, '') + '.txt', 'text/plain']);   // .md を共有できない端末のため
+    for (var i = 0; i < tries.length; i++) {
+      try { var f = new File([b], tries[i][0], { type: tries[i][1].split(';')[0] }); if (navigator.canShare({ files: [f] })) return f; } catch (e) {}
+    }
+    return null;
+  }
+  function saveSheet(b, name) {
+    var old = document.getElementById('lf-save'); if (old) old.parentNode.removeChild(old);
+    var f = shareable(b, name), img = /^image\//.test(b.type), md = /^text\//.test(b.type) && !/html/.test(b.type);
+    var btn = 'display:block;width:100%;min-height:48px;margin:8px 0;border-radius:12px;font:inherit;font-weight:700;cursor:pointer;';
+    var main = btn + 'border:0;background:#2E7D32;color:#fff', sub = btn + 'border:1.5px solid #2E7D32;background:#fff;color:#1B5E20';
+    var d = document.createElement('div');
+    d.id = 'lf-save'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', '保存のしかた');
+    d.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483000;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;font-size:15px;line-height:1.7;color:#212121';
+    d.innerHTML = '<div style="background:#fff;width:100%;max-height:88vh;overflow:auto;border-radius:20px 20px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom));box-sizing:border-box">' +
+      '<b style="font-size:17px">保存のしかたを選ぶ</b><div style="font-size:13px;color:#555;overflow-wrap:anywhere;margin-bottom:6px">' + esc(name) + '</div>' +
+      (img ? '<img id="lf-s-img" alt="保存する画像" style="display:block;max-width:100%;max-height:40vh;margin:8px auto;border:1px solid #ddd"><div style="font-size:13px;color:#555">画像を長押ししても保存できます。</div>' : '') +
+      (f ? '<button id="lf-s-share" style="' + main + '">共有・保存する</button>' : '') +
+      (md ? '<button id="lf-s-copy" style="' + (f ? sub : main) + '">全文をコピーする</button>' : '') +
+      (img ? '' : '<button id="lf-s-ext" style="' + (f || md ? sub : main) + '">スマホのブラウザで開く</button><div style="font-size:13px;color:#555">ブラウザで開いたら「LINEでログイン」を押し、同じ場所からもう一度ダウンロードします。</div>') +
+      '<button id="lf-s-close" style="' + btn + 'border:0;background:#E4E7EC;color:#1A1A2E">閉じる</button><div id="lf-s-msg" role="status" style="font-weight:700;color:#1B5E20;min-height:1.7em"></div></div>';
+    document.body.appendChild(d);
+    var close = function () { if (d.parentNode) d.parentNode.removeChild(d); };
+    var say = function (t) { var m = document.getElementById('lf-s-msg'); if (m) m.textContent = t; };
+    if (img) { var r = new FileReader(); r.onload = function () { var i = document.getElementById('lf-s-img'); if (i) i.src = r.result; }; r.readAsDataURL(b); }
+    d.addEventListener('click', function (e) { if (e.target === d) close(); });
+    on('lf-s-close', close);
+    on('lf-s-share', function () {
+      navigator.share({ files: [f] }).then(close, function (e) { if (!e || e.name !== 'AbortError') say('共有できませんでした。ほかの方法を選んでください'); });
+    });
+    on('lf-s-ext', function () { liff.openWindow({ url: location.origin + location.pathname + '?action=help', external: true }); });
+    on('lf-s-copy', function () {
+      b.text().then(function (t) {
+        t = t.replace(/^\ufeff/, '');
+        var hand = function () {
+          var x = document.createElement('textarea'); x.value = t; x.style.cssText = 'position:fixed;left:0;top:0;opacity:0'; d.appendChild(x); x.select();
+          var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+          d.removeChild(x); say(ok ? 'コピーしました。メモなどに貼り付けてください' : 'コピーできませんでした。ブラウザで開いてください');
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { say('コピーしました。メモなどに貼り付けてください'); }, hand); else hand();
+      });
+    });
+  }
+
+  // ── 画面を出す ──
+  function whenLoaded(fn) { if (document.readyState === 'complete') fn(); else window.addEventListener('load', fn); }
+  function readCode() {
+    try { var c = JSON.parse(localStorage.getItem(LS) || 'null'); return c && c.d && c.scripts ? c : null; } catch (e) { return null; }
+  }
+  function saveCode(c) { try { localStorage.removeItem(LS); localStorage.setItem(LS, JSON.stringify(c)); } catch (e) {} }
+  function mount(code, boot, from) {
+    installGoogle();
+    boot.__lsKey = LS; boot.__from = from;
+    window.__BOOT = boot;
+    window.__LIFF = { ver: SHELL_VER, need: boot.__shellNeed || '', inClient: inClient(), os: ask('getOS'), line: ask('getLineVersion') };
+    installSave();
+    var st = document.createElement('style'); st.textContent = code.css; document.head.appendChild(st);
+    var old = document.getElementById('lf'); if (old) old.parentNode.removeChild(old);
+    document.body.removeAttribute('style');
+    document.body.insertAdjacentHTML('beforeend', code.html);
+    code.scripts.forEach(function (t) { var s = document.createElement('script'); s.text = t; document.body.appendChild(s); });
+    if (typeof window.onload === 'function') window.onload();
+  }
+  /** 1枚で完結したページ（アプリの設定）を出す */
+  function mountPage(html) {
+    installGoogle();
+    document.open(); document.write(html); document.close();
+    var m = document.createElement('meta'); m.name = 'viewport'; m.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0'; document.head.appendChild(m);
+  }
+
+  function readParams() {
+    var q = new URLSearchParams(location.search), st = q.get('liff.state');
+    if (st && st.indexOf('?') >= 0) q = new URLSearchParams(st.substring(st.indexOf('?')));
+    var pick = function (k, re) { var v = q.get(k) || ''; return re.test(v) ? v : ''; };
+    return { action: pick('action', /^[a-z0-9]{1,20}$/) || 'calendar', eid: pick('eid', /^[0-9a-z]{1,32}$/i), y: pick('y', /^\d{4}$/), m: pick('m', /^\d{1,2}$/) };
+  }
+
+  function handle(r, P, cached) {
+    if (r.s === 'ok') {
+      history.replaceState(null, '', location.pathname + '?action=' + encodeURIComponent(P.action));
+      if (r.page) { whenLoaded(function () { mountPage(r.page); }); return; }
+      var code = r.code || cached;
+      if (!code) { notice('画面を読み込めませんでした', '電波の良い所で、もう一度開いてください。', true); return; }
+      if (r.code) saveCode(r.code);
+      whenLoaded(function () { mount(code, r.boot, r.code ? 'server' : 'cache'); });
+      return;
+    }
+    if (r.s === 'unregistered') {
+      notice('登録がまだ終わっていません', 'この画面を閉じて、LINEの「' + C.appName + '」のトークに「登録」と送ってください。お名前などの質問が届きます。友だち追加がまだのときは、先に追加してください。', false);
+      return;
+    }
+    if (r.s === 'token') {   // LINEの本人確認の期限切れ
+      if (!inClient()) { liff.logout(); loginScreen(P); return; }
+      notice('開き直してください', 'LINEの本人確認の期限が切れました。この画面を閉じて、LINEのメニューから開き直してください。', false);
+      return;
+    }
+    if (r.s === 'test') { notice('準備中です', 'この入口は、管理者が動作を確認しているところです。今までどおり、LINEのメニューから開いてください。', false); return; }
+    if (r.s === 'off') { notice('まだ使えません', '管理者の設定が終わっていません。', false); return; }
+    notice('開けませんでした', r.e || 'もう一度開いてください。', true);
+  }
+
+  function boot(P) {
+    var cached = readCode();
+    loading(cached ? '' : '初めて開くときは、少し時間がかかります');
+    var idt = '', act = '';
+    try { idt = liff.getIDToken() || ''; } catch (e) {}
+    try { act = liff.getAccessToken() || ''; } catch (e) {}
+    return postRetry({ liff: 1, op: 'boot', idToken: idt, accessToken: act, p: P, digest: cached ? cached.d : '', shell: SHELL_VER }, 2)
+      .then(function (r) { handle(r, P, cached); });
+  }
+
+  // ── LINE の外で開いたとき ──
+  function loginScreen(P) {
+    document.title = C.appName || 'ログイン';
+    show('<h1>' + esc(C.appName) + '</h1><button class="line" id="lf-line">LINEでログイン</button>' +
+      '<p class="sub" style="margin-top:22px">IDとパスワードを持っている方</p>' +
+      '<form id="lf-form"><label for="lf-uid">ユーザーID</label><input id="lf-uid" autocomplete="username" autocapitalize="off">' +
+      '<label for="lf-pwd">パスワード</label><input id="lf-pwd" type="password" autocomplete="current-password">' +
+      '<p class="err" id="lf-err" role="alert"></p><button class="sec" id="lf-go" type="submit">ログイン</button></form>');
+    on('lf-line', function () { liff.login({ redirectUri: location.origin + location.pathname + '?action=' + encodeURIComponent(P.action) + (P.eid ? '&eid=' + P.eid : '') }); });
+    document.getElementById('lf-form').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var uid = document.getElementById('lf-uid').value.trim(), pwd = document.getElementById('lf-pwd').value;
+      var err = document.getElementById('lf-err'), go = document.getElementById('lf-go');
+      if (!uid || !pwd) { err.textContent = 'IDとパスワードを入力してください'; return; }
+      go.disabled = true; go.textContent = '確認中…'; err.textContent = '';
+      var cached = readCode();
+      post({ liff: 1, op: 'login', uid: uid, pwd: pwd, p: P, digest: cached ? cached.d : '', shell: SHELL_VER }).then(function (r) {
+        if (r.s === 'ok') { handle(r, P, cached); return; }
+        go.disabled = false; go.textContent = 'ログイン'; err.textContent = r.e || 'ログインできませんでした';
+      }).catch(function () { go.disabled = false; go.textContent = 'ログイン'; err.textContent = '通信できませんでした。もう一度押してください'; });
+    });
+  }
+
+  function start() {
+    if (!C.liffId || !/\/exec$/.test(C.gasUrl || '')) { notice('設定がまだです', 'config.js に LIFF ID と、GASのURL（…/exec）を入れてください。', false); return; }
+    if (typeof liff === 'undefined') { notice('LINEにつながりませんでした', '電波の良い所で、もう一度開いてください。', true); return; }
+    document.title = C.appName || '読み込み中';
+    loading('');
+    liff.init({ liffId: C.liffId }).then(function () {
+      liffReady = true;
+      var P = readParams();
+      if (P.action === 'logout' || P.action === 'login') {
+        if (!inClient() && liff.isLoggedIn()) liff.logout();
+        if (P.action === 'login') P.action = 'calendar';
+        else if (inClient()) { notice('ログアウトしました', '使うときは、LINEのメニューから開いてください。', false); return; }
+        else P.action = 'calendar';
+        loginScreen(P); return;
+      }
+      if (!liff.isLoggedIn()) { loginScreen(P); return; }
+      return boot(P);
+    }).catch(function (e) {
+      console.error(e);
+      notice('開けませんでした', '電波の良い所で、もう一度開いてください。続くときは管理者にお知らせください。（' + ((e && (e.code || e.message)) || e) + '）', true);
+    });
+  }
+  start();
+})();
+</script>
+</body>
+</html>
