@@ -1,11 +1,7 @@
-// Version: 2.0.0  (2026-12-24)
-// 変更履歴:
-//   v2.0.0 (2026-12-24) - 新規作成：LIFF版の設定。導入先ごとに変えるのは、このファイルだけ
-//
-// 中身は、GASで liffStartTest() を実行するとログに出ます。そのまま貼り替えてください。
-// ここに書くのは公開してよい値だけです（チャネルアクセストークン・チャネルシークレット・Webhook URL は書かない）。
+// Version: 3.0.0  (2026-12-24)
+// GASで自動作成
 window.LIFF_APP = {
-  liffId:  '',   // LIFF ID（例の形：数字10桁-英数字8文字）
-  gasUrl:  '',   // GASのウェブアプリのURL（…/exec）。?wh= は付けない
-  appName: '',   // 読み込み中に出すアプリ名
+  "liffId": "2013393169-cn8vvwkt",
+  "gasUrl": "https://script.google.com/macros/s/AKfycbyjGUHRp4qh_POcJfxouWgOOrRM_tG67eq2J9S_IrYzG0b6XIaVIH8Tgg3kt7on0KKDZw/exec",
+  "appName": "船穂支部公式プラス"
 };
